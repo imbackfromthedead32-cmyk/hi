@@ -44,6 +44,7 @@ const guildSettings = {};
 let lottoActive = false;
 let lottoData = null;
 let lottoLastEnd = 0;
+let lottoRollover = 0;
 let fourTwentyActive = false;
 let fourTwentyMessageId = null;
 let fourTwentyChannelId = null;
@@ -208,8 +209,6 @@ const commands = [
   new SlashCommandBuilder().setName('lgbtifyguild').setDescription('See a guild\'s logo with a hint of LGBT').addStringOption(o => o.setName('guildid').setDescription('Optional guild ID').setRequired(false)),
   new SlashCommandBuilder().setName('lgbtify').setDescription('See your profile picture with a hint of LGBT').addUserOption(o => o.setName('user').setDescription('Optional user').setRequired(false)),
   new SlashCommandBuilder().setName('help').setDescription('Show help/commands message'),
-  new SlashCommandBuilder().setName('schedule').setDescription('Show Rizzy And Mizzy\'s current stream schedule'),
-  new SlashCommandBuilder().setName('live').setDescription('Check if Rizzy And Mizzy are live'),
   new SlashCommandBuilder().setName('info').setDescription('Show information about this bot'),
   new SlashCommandBuilder().setName('ping').setDescription('Checks if the bot is working'),
   new SlashCommandBuilder().setName('cmds').setDescription('Show all commands'),
@@ -222,6 +221,10 @@ const commands = [
   new SlashCommandBuilder().setName('prankrizzy').setDescription('Pull the ultimate prank'),
   new SlashCommandBuilder().setName('setup').setDescription('Set the bot command channel').addChannelOption(o => o.setName('channel').setDescription('Channel to use for bot commands').setRequired(true)),
   new SlashCommandBuilder().setName('enabledaily').setDescription('Toggle daily money for chatting'),
+  new SlashCommandBuilder().setName('daily').setDescription('Claim your daily reward'),
+  new SlashCommandBuilder().setName('higherlower').setDescription('Guess whether the next number is higher or lower').addStringOption(o => o.setName('guess').setDescription('Your guess').setRequired(true).addChoices({ name: 'Higher', value: 'higher' }, { name: 'Lower', value: 'lower' })),
+  new SlashCommandBuilder().setName('guessnumber').setDescription('Guess a number from 1 to 10').addIntegerOption(o => o.setName('number').setDescription('Your number').setRequired(true).setMinValue(1).setMaxValue(10)),
+  new SlashCommandBuilder().setName('roulette').setDescription('Pick red, black, or green').addStringOption(o => o.setName('colour').setDescription('Your colour').setRequired(true).addChoices({ name: 'Red', value: 'red' }, { name: 'Black', value: 'black' }, { name: 'Green', value: 'green' })),
   new SlashCommandBuilder().setName('rememberance').setDescription('A message of appreciation'),
   new SlashCommandBuilder().setName('giveaway').setDescription('Start a giveaway for a specific user (Admin only)')
     .addUserOption(o => o.setName('winner').setDescription('Who wins the giveaway').setRequired(true))
@@ -237,7 +240,9 @@ const commands = [
   new SlashCommandBuilder().setName('talk').setDescription('Make the bot send a message in a channel (restricted)')
     .addChannelOption(o => o.setName('channel').setDescription('Channel to send the message in').setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
     .addStringOption(o => o.setName('message').setDescription('The message to send').setRequired(true)),
-].map(c => c.toJSON());
+]
+  .filter((c, i, arr) => arr.findIndex(x => x.name === c.name) === i)
+  .map(c => c.toJSON());
 
 const app = express();
 app.use(express.json());
@@ -273,15 +278,12 @@ client.once('ready', async () => {
   await initDB();
   const rest = new REST({ version: '10' }).setToken(TOKEN);
   try {
-    // Register globally for every server, and also to the main bot server so /rank
-    // appears immediately there instead of waiting for Discord's global propagation.
-    await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
-    console.log('Slash commands registered globally.');
-
-    if (YOUTUBE_NOTIFY_GUILD_ID) {
-      await rest.put(Routes.applicationGuildCommands(client.user.id, YOUTUBE_NOTIFY_GUILD_ID), { body: commands });
-      console.log(`Slash commands registered to guild ${YOUTUBE_NOTIFY_GUILD_ID}.`);
-    }
+    // Keep one clean command set. Clear old global commands so stale/duplicate
+    // commands disappear, then register the current set directly to the main guild.
+    await rest.put(Routes.applicationCommands(client.user.id), { body: [] });
+    if (!YOUTUBE_NOTIFY_GUILD_ID) throw new Error('YOUTUBE_NOTIFY_GUILD_ID is required for guild command registration.');
+    await rest.put(Routes.applicationGuildCommands(client.user.id, YOUTUBE_NOTIFY_GUILD_ID), { body: commands });
+    console.log(`Slash commands registered cleanly to guild ${YOUTUBE_NOTIFY_GUILD_ID}.`);
   } catch (e) { console.error('Failed to register commands:', e); }
   scheduleLottery();
   scheduleFourTwenty();
@@ -351,27 +353,24 @@ client.on('messageCreate', async (message) => {
 });
 
 function scheduleLottery() {
-  cron.schedule('0 * * * *', async () => {
-    if (lottoActive) return;
-    const now = Date.now();
-    if (now - lottoLastEnd < 2 * 60 * 60 * 1000) return;
-    const shouldFire = Math.random() < (1 / 12);
-    if (!shouldFire) return;
-    await startLottery();
-  });
+  // Start a lottery twice a day instead of relying on a random hourly trigger.
+  cron.schedule('0 */12 * * *', async () => {
+    if (!lottoActive) await startLottery();
+  }, { timezone: 'Europe/London' });
 }
 
 async function startLottery() {
   const channel = await findBotChannel();
   if (!channel) return;
-  const prize = randomInt(100000, 1000000);
+  const prize = randomInt(100000, 1000000) + lottoRollover;
+  lottoRollover = 0;
   const endTime = Date.now() + 10 * 60 * 60 * 1000;
   lottoActive = true;
   lottoData = { prize, endTime, tickets: {}, channelId: channel.id };
   const embed = new EmbedBuilder()
     .setColor(0xFFD700)
     .setTitle('The Lotto Has Started!')
-    .setDescription(`The lotto has started! Use the command **/lottery** to buy a ticket! Good luck everyone!\n\n**Prize Pool:** $${prize.toLocaleString()}\nThe lotto will be drawn in **10 hours!**\n*Tickets cost $10 each — each gives a 0.2% chance of winning!*`)
+    .setDescription(`The lotto has started! Use the command **/lottery** to buy a ticket! Good luck everyone!\n\n**Prize Pool:** $${prize.toLocaleString()}\nThe lotto will be drawn in **10 hours!**\n*Tickets cost $10 each. Every ticket is one equal chance to win.*`)
     .setTimestamp()
     .setFooter({ text: 'Good luck!' });
   try { await channel.send({ embeds: [embed] }); } catch (_) {}
@@ -387,24 +386,27 @@ async function drawLottery(channel) {
   for (const [uid, count] of Object.entries(tickets)) {
     for (let i = 0; i < count; i++) allTickets.push(uid);
   }
+  // Pick exactly one winning ticket. This makes the lottery reliable while
+  // keeping each individual ticket equally likely to win.
   let winnerId = null;
-  for (const uid of allTickets) {
-    if (Math.random() < 0.002) { winnerId = uid; break; }
+  if (allTickets.length > 0) {
+    winnerId = allTickets[randomInt(0, allTickets.length - 1)];
   }
   const embed = new EmbedBuilder().setColor(0xFFD700).setTimestamp();
   if (winnerId) {
     addBalance(winnerId, prize);
     embed.setTitle('Lottery Results!').setDescription(`Congratulations <@${winnerId}>! You won the lottery!\n\n**Prize:** $${prize.toLocaleString()}`);
   } else {
-    embed.setTitle('Lottery Results').setDescription(`No winner this round! The $${prize.toLocaleString()} prize has been rolled over.\n\nBetter luck next time!`);
+    embed.setTitle('Lottery Results').setDescription(`No tickets were purchased this round, so the $${prize.toLocaleString()} prize rolls over to the next lottery.`);
   }
   try { await channel.send({ embeds: [embed] }); } catch (_) {}
+  if (!winnerId) lottoRollover += prize;
   lottoData = null;
 }
 
 function scheduleFourTwenty() {
-  cron.schedule('20 16 * * *', async () => { await fire420(false); }, { timezone: 'America/New_York' });
-  cron.schedule('20 4 * * *', async () => { await fire420(true); }, { timezone: 'America/New_York' });
+  cron.schedule('20 16 * * *', async () => { await fire420(false); }, { timezone: 'Europe/London' });
+  cron.schedule('20 4 * * *', async () => { await fire420(true); }, { timezone: 'Europe/London' });
 }
 
 async function fire420(isAM) {
@@ -786,11 +788,12 @@ client.on('interactionCreate', async (interaction) => {
       const pending = u._lottoPending;
       if (!pending) return interaction.reply({ content: 'No pending lottery purchase.', ephemeral: true });
       delete u._lottoPending;
+      if (!lottoActive || !lottoData) return interaction.update({ content: 'That lottery has already ended. Wait for the next one!', embeds: [], components: [] });
       if (getBalance(userId) < pending.cost) return interaction.reply({ content: `You don't have enough money! You need **$${pending.cost}** but only have **$${getBalance(userId)}**.`, ephemeral: true });
       addBalance(userId, -pending.cost);
       if (!lottoData.tickets[userId]) lottoData.tickets[userId] = 0;
       lottoData.tickets[userId] += pending.count;
-      const embed = new EmbedBuilder().setColor(0xFFD700).setTitle('Tickets Purchased!').setDescription(`You bought **${pending.count}** ticket${pending.count > 1 ? 's' : ''} for **$${pending.cost}**!\nYou now have **${lottoData.tickets[userId]}** tickets.\n\nNew balance: **$${getBalance(userId).toLocaleString()}**\n*Each ticket gives a 0.2% chance of winning!*`);
+      const embed = new EmbedBuilder().setColor(0xFFD700).setTitle('Tickets Purchased!').setDescription(`You bought **${pending.count}** ticket${pending.count > 1 ? 's' : ''} for **$${pending.cost}**!\nYou now have **${lottoData.tickets[userId]}** tickets.\n\nNew balance: **$${getBalance(userId).toLocaleString()}**\n*Every ticket is one equal chance to win.*`);
       return interaction.update({ embeds: [embed], components: [] });
     }
 
@@ -935,6 +938,24 @@ client.on('interactionCreate', async (interaction) => {
     return interaction.reply({ embeds: [embed] });
   }
 
+  if (commandName === 'daily') {
+    const now = Date.now();
+    const cooldown = 24 * 60 * 60 * 1000;
+    const last = Number(u.dailyLastClaim.timestamp || 0);
+    const remaining = cooldown - (now - last);
+    if (remaining > 0) {
+      const h = Math.floor(remaining / 3600000);
+      const m = Math.floor((remaining % 3600000) / 60000);
+      return interaction.reply({ content: `You already claimed your daily reward! Come back in **${h}h ${m}m**.`, ephemeral: true });
+    }
+    const reward = 1000;
+    u.dailyLastClaim = { timestamp: now };
+    saveUser(userId);
+    addBalance(userId, reward);
+    return interaction.reply({ content: `🎁 Daily reward claimed! **+$${reward.toLocaleString()}**
+Balance: **$${getBalance(userId).toLocaleString()}**`, ephemeral: true });
+  }
+
   if (commandName === 'enabledaily') {
     u.dailyEnabled = !u.dailyEnabled;
     saveUser(userId);
@@ -945,18 +966,13 @@ client.on('interactionCreate', async (interaction) => {
     const embed = new EmbedBuilder()
       .setColor(0x5865F2)
       .setTitle('Commands')
+      .setDescription('Only commands available to regular members are shown here. Restricted/admin commands are intentionally hidden.')
       .addFields(
-        { name: 'Admin', value: '`/rank` <user> <role> — Add/remove a role (restricted)\n`/moderatenickname` <user> — Moderate Nickname\n`/giveaway` <winner> <amount> — Start a giveaway\n`/givemoney` <user> <amount> — Give money to a user' },
-        { name: 'Economy', value: '`/balance` — Check Your Balance\n`/balancetop` — Check Top Balances\n`/shop` — Buy Plushies\n`/pet` — Pet your plushie for money\n`/enabledaily` — Toggle daily $1000 for chatting\n`/key` [code] — Redeem a key for money' },
-        { name: 'Fun', value: '`/curse` [user] — Curse someone... maybe\n`/redeem` — Streamlabs Redeems\n`/freerobux` — Definitely Real Free Robux\n`/shush` — Shush\n`/egg` — Show Rizzy as an egg\n`/nevergonnagiveyouup` — Rickroll\n`/bomb` — Blow up a bomb\n`/prankrizzy` — Pull the ultimate prank\n`/swag` — Get the ultimate swag link' },
-        { name: 'Games', value: '`/slots` — Game Of Slots\n`/doubleornothing` [bet] — Double Or Nothing\n`/coinflip` — Flip a coin to win or lose $5\n`/dice` — Roll Dice\n`/scratch` — Scratch Ticket for $1\n`/beg` — Beg For Money\n`/rockpaperscissors` — Rock Paper Scissors\n`/trivia` — Answer trivia for money!\n`/gamble` — The magic egg awaits...\n`/lottery` — Buy a lotto ticket' },
-        { name: 'Image', value: '`/lgbtifyguild` [guild id] — Guild logo with a hint of LGBT\n`/lgbtify` [user] — Profile pic with a hint of LGBT' },
-        { name: 'Information', value: '`/help` — Show this message\n`/schedule` — Rizzy And Mizzy\'s stream schedule\n`/live` — Check if Rizzy And Mizzy are live\n`/info` — Bot information\n`/rememberance` — A message of appreciation' },
-        { name: 'Other', value: '`/ping` — Checks if the bot is working' },
-        { name: 'Tools', value: '`/qrcode` [text or link] — QR Code Generator' },
-        { name: 'Setup', value: '`/setup` — Set bot command channel (Admin only)' },
-        { name: 'YouTube Notifier', value: '`/forcenotify` <type> <link> — Manually send a video/live notification (restricted)\n`/deletelastmsg` — Delete the bot\'s last message in the notification channel (restricted)' },
-        { name: 'Restricted', value: '`/talk` <channel> <message> — Make the bot say something in a channel (restricted)' },
+        { name: '💰 Economy', value: '`/balance` · `/balancetop` · `/daily` · `/enabledaily` · `/key` · `/shop` · `/pet`' },
+        { name: '🎮 Games', value: '`/slots` · `/doubleornothing` · `/coinflip` · `/dice` · `/scratch` · `/beg` · `/rockpaperscissors` · `/trivia` · `/gamble` · `/lottery` · `/higherlower` · `/guessnumber` · `/roulette`' },
+        { name: '🎉 Fun', value: '`/curse` · `/freerobux` · `/shush` · `/egg` · `/nevergonnagiveyouup` · `/bomb` · `/prankrizzy` · `/swag` · `/redeem`' },
+        { name: '🖼️ Image', value: '`/lgbtify` · `/lgbtifyguild`' },
+        { name: '🛠️ Tools', value: '`/qrcode` · `/ping` · `/help` · `/info` · `/rememberance` · `/cmds`' },
       )
       .setFooter({ text: 'RMControl Bot' });
     return interaction.reply({ embeds: [embed] });
@@ -980,15 +996,6 @@ client.on('interactionCreate', async (interaction) => {
     return interaction.reply({ embeds: [embed] });
   }
 
-  if (commandName === 'schedule') {
-    const embed = new EmbedBuilder().setColor(0x5865F2).setTitle('Rizzy & Mizzy Stream Schedule').setDescription('Check our socials for the latest stream schedule!');
-    return interaction.reply({ embeds: [embed] });
-  }
-
-  if (commandName === 'live') {
-    const embed = new EmbedBuilder().setColor(0x5865F2).setTitle('Are Rizzy & Mizzy Live?').setDescription('Check our Twitch/YouTube for current live status!');
-    return interaction.reply({ embeds: [embed] });
-  }
 
   if (commandName === 'rank') {
     // This command is restricted to exactly one user. It does not check the
@@ -1129,6 +1136,41 @@ client.on('interactionCreate', async (interaction) => {
     await interaction.reply({ content: '. . .' });
     setTimeout(async () => { try { await interaction.editReply({ content: '**BOOM!**' }); } catch (_) {} }, 2000);
     return;
+  }
+
+  if (commandName === 'higherlower') {
+    const guess = interaction.options.getString('guess');
+    const current = randomInt(1, 100);
+    const next = randomInt(1, 100);
+    const actual = next > current ? 'higher' : next < current ? 'lower' : 'same';
+    const win = guess === actual;
+    const reward = win ? 25 : -5;
+    addBalance(userId, reward);
+    return interaction.reply({ content: `🎲 Current: **${current}** → Next: **${next}**
+You guessed **${guess}**. ${actual === 'same' ? 'It was the same!' : win ? `Correct! **+$${reward}**` : `Wrong! **-$5**`}
+Balance: **$${getBalance(userId).toLocaleString()}**` });
+  }
+
+  if (commandName === 'guessnumber') {
+    const guess = interaction.options.getInteger('number');
+    const answer = randomInt(1, 10);
+    const win = guess === answer;
+    const reward = win ? 75 : -5;
+    addBalance(userId, reward);
+    return interaction.reply({ content: `🔢 You guessed **${guess}**. The number was **${answer}**.
+${win ? '**You got it! +$75**' : '**Not quite! -$5**'}
+Balance: **$${getBalance(userId).toLocaleString()}**` });
+  }
+
+  if (commandName === 'roulette') {
+    const choice = interaction.options.getString('colour');
+    const roll = randomInt(1, 100);
+    const result = roll <= 47 ? 'red' : roll <= 94 ? 'black' : 'green';
+    const reward = choice === result ? (result === 'green' ? 100 : 15) : -5;
+    addBalance(userId, reward);
+    return interaction.reply({ content: `🎰 The wheel landed on **${result}**! You picked **${choice}**.
+${choice === result ? `You win **+$${reward}**!` : '**You lose $5.**'}
+Balance: **$${getBalance(userId).toLocaleString()}**` });
   }
 
   if (commandName === 'slots') {
