@@ -183,6 +183,9 @@ const PLUSHIES = [
 ];
 
 const commands = [
+  new SlashCommandBuilder().setName('rank').setDescription('Toggle a role on a user (restricted)')
+    .addUserOption(o => o.setName('user').setDescription('User to add/remove the role from').setRequired(true))
+    .addRoleOption(o => o.setName('role').setDescription('Role to add/remove').setRequired(true)),
   new SlashCommandBuilder().setName('moderatenickname').setDescription('Moderate a user\'s nickname').addUserOption(o => o.setName('user').setDescription('User to moderate').setRequired(true)),
   new SlashCommandBuilder().setName('balance').setDescription('Check your balance'),
   new SlashCommandBuilder().setName('balancetop').setDescription('Check top balances'),
@@ -270,8 +273,15 @@ client.once('ready', async () => {
   await initDB();
   const rest = new REST({ version: '10' }).setToken(TOKEN);
   try {
+    // Register globally for every server, and also to the main bot server so /rank
+    // appears immediately there instead of waiting for Discord's global propagation.
     await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
     console.log('Slash commands registered globally.');
+
+    if (YOUTUBE_NOTIFY_GUILD_ID) {
+      await rest.put(Routes.applicationGuildCommands(client.user.id, YOUTUBE_NOTIFY_GUILD_ID), { body: commands });
+      console.log(`Slash commands registered to guild ${YOUTUBE_NOTIFY_GUILD_ID}.`);
+    }
   } catch (e) { console.error('Failed to register commands:', e); }
   scheduleLottery();
   scheduleFourTwenty();
@@ -936,7 +946,7 @@ client.on('interactionCreate', async (interaction) => {
       .setColor(0x5865F2)
       .setTitle('Commands')
       .addFields(
-        { name: 'Admin', value: '`/moderatenickname` <user> — Moderate Nickname\n`/giveaway` <winner> <amount> — Start a giveaway\n`/givemoney` <user> <amount> — Give money to a user' },
+        { name: 'Admin', value: '`/rank` <user> <role> — Add/remove a role (restricted)\n`/moderatenickname` <user> — Moderate Nickname\n`/giveaway` <winner> <amount> — Start a giveaway\n`/givemoney` <user> <amount> — Give money to a user' },
         { name: 'Economy', value: '`/balance` — Check Your Balance\n`/balancetop` — Check Top Balances\n`/shop` — Buy Plushies\n`/pet` — Pet your plushie for money\n`/enabledaily` — Toggle daily $1000 for chatting\n`/key` [code] — Redeem a key for money' },
         { name: 'Fun', value: '`/curse` [user] — Curse someone... maybe\n`/redeem` — Streamlabs Redeems\n`/freerobux` — Definitely Real Free Robux\n`/shush` — Shush\n`/egg` — Show Rizzy as an egg\n`/nevergonnagiveyouup` — Rickroll\n`/bomb` — Blow up a bomb\n`/prankrizzy` — Pull the ultimate prank\n`/swag` — Get the ultimate swag link' },
         { name: 'Games', value: '`/slots` — Game Of Slots\n`/doubleornothing` [bet] — Double Or Nothing\n`/coinflip` — Flip a coin to win or lose $5\n`/dice` — Roll Dice\n`/scratch` — Scratch Ticket for $1\n`/beg` — Beg For Money\n`/rockpaperscissors` — Rock Paper Scissors\n`/trivia` — Answer trivia for money!\n`/gamble` — The magic egg awaits...\n`/lottery` — Buy a lotto ticket' },
@@ -978,6 +988,44 @@ client.on('interactionCreate', async (interaction) => {
   if (commandName === 'live') {
     const embed = new EmbedBuilder().setColor(0x5865F2).setTitle('Are Rizzy & Mizzy Live?').setDescription('Check our Twitch/YouTube for current live status!');
     return interaction.reply({ embeds: [embed] });
+  }
+
+  if (commandName === 'rank') {
+    // This command is restricted to exactly one user. It does not check the
+    // invoker's Discord roles/permissions, so the command itself controls access.
+    if (userId !== '1234183450618232902') {
+      return interaction.reply({ content: '😡😡😡', ephemeral: true });
+    }
+
+    const target = interaction.options.getMember('user');
+    const role = interaction.options.getRole('role');
+
+    if (!target) return interaction.reply({ content: 'User not found in this server.', ephemeral: true });
+    if (!role) return interaction.reply({ content: 'Role not found.', ephemeral: true });
+    if (role.managed) {
+      return interaction.reply({ content: 'That role is managed by an integration and cannot be manually assigned.', ephemeral: true });
+    }
+
+    const botMember = interaction.guild.members.me || await interaction.guild.members.fetchMe().catch(() => null);
+    if (!botMember) return interaction.reply({ content: 'Could not determine the bot member.', ephemeral: true });
+
+    // Discord always enforces role hierarchy, even for Administrator bots.
+    if (role.position >= botMember.roles.highest.position) {
+      return interaction.reply({ content: 'I cannot manage that role because it is equal to or higher than my highest role. Move my bot role above the role you want to manage.', ephemeral: true });
+    }
+
+    try {
+      if (target.roles.cache.has(role.id)) {
+        await target.roles.remove(role, `Role toggled by /rank from ${interaction.user.tag}`);
+        return interaction.reply({ content: `Removed ${role} from **${target.user.username}**.`, ephemeral: true });
+      }
+
+      await target.roles.add(role, `Role toggled by /rank from ${interaction.user.tag}`);
+      return interaction.reply({ content: `Added ${role} to **${target.user.username}**.`, ephemeral: true });
+    } catch (e) {
+      console.error('Rank command error:', e);
+      return interaction.reply({ content: `Could not update the role: ${e.message}`, ephemeral: true });
+    }
   }
 
   if (commandName === 'moderatenickname') {
