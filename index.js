@@ -237,6 +237,9 @@ const commands = [
     .addStringOption(o => o.setName('type').setDescription('Type of notification').setRequired(true).addChoices({ name: 'Video/Short', value: 'video' }, { name: 'Live Stream', value: 'live' }))
     .addStringOption(o => o.setName('link').setDescription('The YouTube link').setRequired(true)),
   new SlashCommandBuilder().setName('deletelastmsg').setDescription('Delete the bot\'s last message in the YouTube notification channel (restricted)'),
+  new SlashCommandBuilder().setName('deletemsg').setDescription('Delete a message from a channel (admin only)')
+    .addChannelOption(o => o.setName('channel').setDescription('Channel containing the message').setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
+    .addStringOption(o => o.setName('message_id').setDescription('ID of the message to delete').setRequired(true)),
   new SlashCommandBuilder().setName('talk').setDescription('Make the bot send a message in a channel (restricted)')
     .addChannelOption(o => o.setName('channel').setDescription('Channel to send the message in').setRequired(true).addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
     .addStringOption(o => o.setName('message').setDescription('The message to send').setRequired(true)),
@@ -808,7 +811,7 @@ client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   const { commandName } = interaction;
-  const nonSetupCommands = ['setup', 'ping', 'cmds', 'help', 'info', 'rememberance', 'forcenotify', 'deletelastmsg', 'talk'];
+  const nonSetupCommands = ['setup', 'ping', 'cmds', 'help', 'info', 'rememberance', 'forcenotify', 'deletelastmsg', 'deletemsg', 'talk'];
   if (!nonSetupCommands.includes(commandName) && !checkSetupChannel(interaction)) return;
 
   if (commandName === 'ping') {
@@ -858,6 +861,33 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.reply({ content: 'Deleted my last message in that channel.', ephemeral: true });
     } catch (e) {
       return interaction.reply({ content: `Failed to delete message: ${e.message}`, ephemeral: true });
+    }
+  }
+
+  if (commandName === 'deletemsg') {
+    if (!interaction.member || !hasAdminRole(interaction.member)) {
+      return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
+    }
+
+    const targetChannel = interaction.options.getChannel('channel');
+    const messageId = interaction.options.getString('message_id').trim();
+
+    // Validate the message ID format before attempting to fetch.
+    if (!/^\\d{17,20}$/.test(messageId)) {
+      return interaction.reply({ content: 'That does not look like a valid Discord message ID.', ephemeral: true });
+    }
+
+    await interaction.deferReply({ ephemeral: true });
+    try {
+      const channel = await client.channels.fetch(targetChannel.id);
+      if (!channel || !channel.isTextBased() || !channel.messages) {
+        return interaction.editReply({ content: 'I cannot access messages in that channel.' });
+      }
+      const message = await channel.messages.fetch(messageId);
+      await message.delete();
+      return interaction.editReply({ content: `Deleted message **${messageId}** from <#${targetChannel.id}>.` });
+    } catch (e) {
+      return interaction.editReply({ content: `Could not delete that message. Check the channel and message ID, and make sure I have Manage Messages permission. (${e.message})` });
     }
   }
 
