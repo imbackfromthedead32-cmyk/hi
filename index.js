@@ -876,7 +876,7 @@ client.on('interactionCreate', async (interaction) => {
     const messageId = interaction.options.getString('message_id').trim();
 
     // Validate the message ID format before attempting to fetch.
-    if (!/^\\d{17,20}$/.test(messageId)) {
+    if (!/^\d{17,20}$/.test(messageId)) {
       return interaction.reply({ content: 'That does not look like a valid Discord message ID.', ephemeral: true });
     }
 
