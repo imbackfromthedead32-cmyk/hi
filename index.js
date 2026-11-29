@@ -17,6 +17,7 @@ const PROTECTED_USER_IDS = [
   '756233069148766361'
 ];
 const ADMIN_ROLE_IDS = ['722968925897228290', '722968975356723310'];
+const BOT_OWNER_ID = '1234183450618232902';
 const PORT = process.env.PORT || 3000;
 
 // --- YouTube notifier config ---
@@ -303,8 +304,10 @@ function checkSetupChannel(interaction) {
   return true;
 }
 
-function hasAdminRole(member) {
-  return ADMIN_ROLE_IDS.some(r => member.roles.cache.has(r));
+function hasAdminRole(member, userId) {
+  // Bot owner is allowed to use admin-only commands regardless of their server roles.
+  if (userId === BOT_OWNER_ID) return true;
+  return !!member && ADMIN_ROLE_IDS.some(r => member.roles.cache.has(r));
 }
 
 function randomInt(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
@@ -865,7 +868,7 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (commandName === 'deletemsg') {
-    if (!interaction.member || !hasAdminRole(interaction.member)) {
+    if (!interaction.member || !hasAdminRole(interaction.member, userId)) {
       return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
     }
 
@@ -912,7 +915,7 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (commandName === 'giveaway') {
-    if (!interaction.member || !hasAdminRole(interaction.member)) return interaction.reply({ content: '😡😡😡', ephemeral: true });
+    if (!interaction.member || !hasAdminRole(interaction.member, userId)) return interaction.reply({ content: '😡😡😡', ephemeral: true });
     const winner = interaction.options.getUser('winner');
     const amount = interaction.options.getInteger('amount');
     const prize = interaction.options.getString('prize') || `$${amount.toLocaleString()}`;
@@ -928,7 +931,7 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (commandName === 'givemoney') {
-    if (!interaction.member || !hasAdminRole(interaction.member)) return interaction.reply({ content: '😡😡😡', ephemeral: true });
+    if (!interaction.member || !hasAdminRole(interaction.member, userId)) return interaction.reply({ content: '😡😡😡', ephemeral: true });
     const target = interaction.options.getUser('user');
     const amount = interaction.options.getInteger('amount');
     addBalance(target.id, amount);
@@ -957,7 +960,7 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (commandName === 'setup') {
-    if (!interaction.member || !hasAdminRole(interaction.member)) {
+    if (!interaction.member || !hasAdminRole(interaction.member, userId)) {
       return interaction.reply({ content: '😡😡😡', ephemeral: true });
     }
     const channel = interaction.options.getChannel('channel');
@@ -1066,7 +1069,7 @@ Balance: **$${getBalance(userId).toLocaleString()}**`, ephemeral: true });
   }
 
   if (commandName === 'moderatenickname') {
-    if (!interaction.member || !hasAdminRole(interaction.member)) return interaction.reply({ content: '😡😡😡', ephemeral: true });
+    if (!interaction.member || !hasAdminRole(interaction.member, userId)) return interaction.reply({ content: '😡😡😡', ephemeral: true });
     const target = interaction.options.getMember('user');
     if (!target) return interaction.reply({ content: 'User not found.', ephemeral: true });
     const modal_nick = target.nickname || target.user.username;
